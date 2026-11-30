@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
 from chgksuite.handouter.gen import generate_handouts
@@ -26,4 +27,21 @@ def test_4s2hndt_reads_a_handout_without_the_bracket(tmp_path):
     assert (tmp_path / "pack.hndt").read_text(encoding="utf8") == (
         f"for_question: 1\ncolumns: 3\n\nimage: {tmp_path / 'pic.png'}\n---\n"
         "for_question: 2\ncolumns: 3\n\nThere is ******* of ******.\nВосстановите слова."
+    )
+
+
+@pytest.mark.parametrize("suffix", ["si4s", "tr4s"])
+def test_4s2hndt_keeps_form_out_of_handout_text(tmp_path, suffix):
+    packet = tmp_path / f"pack.{suffix}"
+    packet.write_text(
+        "№ 20\n? Раздаточный материал\nТекст раздатки.\n& Одно слово\n! Ответ",
+        encoding="utf8",
+    )
+    generate_handouts(
+        SimpleNamespace(
+            filename=str(packet), language="ru", separate=False, list_handouts=False
+        )
+    )
+    assert (tmp_path / "pack.hndt").read_text(encoding="utf8") == (
+        "for_question: 20\ncolumns: 3\n\nТекст раздатки."
     )

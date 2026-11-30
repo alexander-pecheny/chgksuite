@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from itertools import chain
 
 import requests
 import toml
@@ -186,45 +187,77 @@ def question_pieces(q, regexes, handout_label):
     return pieces
 
 
+HANDOUT_REMINDER = (
+    "[Ведущему: на следующий вопрос необходимо подготовить раздаточный материал.]"
+)
+
+
+def handout_reminders(structure, regexes, following_question):
+    questions = (value for kind, value in structure if kind == "Question")
+    next(questions, None)
+    return (
+        question is not None and question_pieces(question, regexes, "") is not None
+        for question in chain(questions, (following_question,))
+    )
+
+
 def remove_accents_standalone(s, regexes):
     return _process_outside_handout_square_brackets(
         s, regexes, lambda text: text.replace("\u0301", "")
     )
 
 
+def _reader_note_style_spans(s, notes):
+    # Mask markup inside removed notes while keeping the original offsets.
+    masked = list(s)
+    for start, end in notes:
+        masked[start:end] = " " * (end - start)
+    text = re.sub(r"\\_", "  ", "".join(masked))
+    masked = list(text)
+    for start, end in typotools.iter_url_spans(text):
+        masked[start:end] = text[start:end].replace("_", "x")
+    for match in re.finditer(r"\((?:img|aud|screen|hidden-comment)(?=\s|\))", text):
+        start = match.start()
+        end = typotools.find_matching_closing_bracket(text, start)
+        if end is not None:
+            masked[start : end + 1] = text[start : end + 1].replace("_", "x")
+    return {
+        match.span("body"): match.span()
+        for match in re.finditer(
+            r"(?<!_)(?P<marker>_+)(?!_)(?P<body>.*?)(?P=marker)",
+            "".join(masked),
+            re.DOTALL,
+        )
+        if match.group("body").isspace()
+    }
+
+
 def remove_square_brackets_standalone(s, regexes):
+    notes = [
+        (start, end)
+        for start, end, body in _iter_square_bracket_spans(s)
+        if not _is_handout_square_bracket_body(body, regexes)
+    ]
+    if not notes:
+        return replace_escaped(s)
+
+    styles = _reader_note_style_spans(s, notes) if "_" in s else {}
+    spaces = " \u00a0\u2009\u202f"
     result = []
-    index = 0
-    removed = False
-    while index < len(s):
-        if _is_escaped_square_bracket(s, index):
-            result.append(s[index : index + 2])
-            index += 2
-            continue
-        if s[index] != "[":
-            result.append(s[index])
-            index += 1
-            continue
-
-        end = _find_matching_square_bracket(s, index)
-        if end is None:
-            result.append(s[index])
-            index += 1
-            continue
-
-        body = s[index + 1 : end]
-        if _is_handout_square_bracket_body(body, regexes):
-            result.append(s[index : end + 1])
+    previous_end = 0
+    for note in notes:
+        start, end = styles.get(note, note)
+        preceding = s[previous_end:start]
+        if end < len(s) and s[end] in spaces:
+            preceding = preceding.rstrip(spaces)
+            while end + 1 < len(s) and s[end + 1] in spaces:
+                end += 1
         else:
-            while result and result[-1] == " ":
-                result.pop()
-            removed = True
-        index = end + 1
-
-    s = "".join(result)
-    if removed:
-        s = s.strip()
-    return replace_escaped(s)
+            preceding = preceding.rstrip(" ")
+        result.append(preceding)
+        previous_end = end
+    result.append(s[previous_end:])
+    return replace_escaped("".join(result).strip())
 
 
 def unquote(bytestring):
@@ -259,6 +292,8 @@ def make_filename(s, ext, args, addsuffix=""):
     bn = os.path.splitext(os.path.basename(s))[0]
     if addsuffix:
         bn += addsuffix
+    if ext in ("docx", "typ") and getattr(args, "nosources", False):
+        bn += "_no_sources"
     if args.add_ts == "on":
         return "{}_{}.{}".format(
             bn, datetime.datetime.now().astimezone().strftime("%Y%m%dT%H%M"), ext
@@ -698,6 +733,8 @@ class BaseExporter:
             return question["overrides"][field]
         if field == "source" and isinstance(question.get("source"), list):
             return self.labels["question_labels"]["sources"]
+        if field == "form":
+            return self.labels["question_labels"].get(field, "Форма")
         return self.labels["question_labels"][field]
 
     def remove_square_brackets(self, s):

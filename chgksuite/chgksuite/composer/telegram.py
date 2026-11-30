@@ -804,6 +804,8 @@ class TelegramExporter(BaseExporter):
         ):
             self.logger.info(f"skipping element {pair[0]}")
             return
+        elif pair[0] == "filebreak":
+            return
         elif pair[0] == "heading":
             text, images = self.tg_element_layout(pair[1])
             if not self.tg_heading:
@@ -1061,6 +1063,11 @@ class TelegramExporter(BaseExporter):
             if self.si_mode
             else f"<b>{q_label}:</b> {txt_q}  \n"
         )
+        if "form" in q:
+            form, images = self.tgyapper(q["form"])
+            form_label = html.escape(self.get_label(q, "form"))
+            txt_q += f"\n<b>{form_label}:</b> {form}\n"
+            images_q.extend(images)
         images_a = []
         txt_a, images_ = self.tgyapper(q["answer"])
         images_a.extend(images_)

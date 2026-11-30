@@ -4,9 +4,9 @@ import re
 from collections import defaultdict
 
 from chgksuite.common import (
-    FOURS_MARKERS,
     QUESTION_LABELS,
     check_question,
+    get_4s_markers,
     get_chgksuite_dir,
     init_logger,
     log_wrap,
@@ -107,7 +107,7 @@ def parse_4s(
     logger = logger or init_logger("composer")
     if required_fields is None and game in ("si", "troika"):
         required_fields = {"question", "answer"}
-    mapping = FOURS_MARKERS
+    mapping = get_4s_markers(game)
 
     structure = []
 
@@ -124,15 +124,18 @@ def parse_4s(
 
     for line in s.split("\n"):
         line_parts = line.split()
+        if line_parts == ["(FILEBREAK)"]:
+            structure.extend((["filebreak", ""], ["", ""]))
+            continue
         if rew(line) == "" or not line_parts:
             structure.append(["", ""])
         else:
-            if line_parts[0] in mapping:
+            if line_parts[0] in mapping and line_parts[0] != "(FILEBREAK)":
                 structure.append(
                     [mapping[line_parts[0]], rew(line[len(line_parts[0]) :])]
                 )
             elif len(structure) >= 1:
-                unescaped = unescape_marker_line(line)
+                unescaped = unescape_marker_line(line, mapping)
                 structure[-1][1] += "\n" + (line if unescaped is None else unescaped)
 
     final_structure = []
@@ -152,6 +155,7 @@ def parse_4s(
             # Pass through standalone fields that aren't part of a question
             if not current_question and element[0] not in (
                 "question",
+                "form",
                 "answer",
                 "number",
                 "setcounter",
@@ -184,28 +188,29 @@ def parse_4s(
             else:
                 current_question[element[0]] = element[1]
 
-        elif element[0] == "":
+        elif element[0] in ("", "filebreak"):
             if current_question != {} and set(current_question.keys()) != {
                 "setcounter"
             }:
-                try:
-                    assert all((label in current_question) for label in REQUIRED_LABELS)
-                except AssertionError:
+                if all(label in current_question for label in REQUIRED_LABELS):
+                    if "setcounter" in current_question:
+                        counter = int(current_question["setcounter"])
+                    if "number" not in current_question:
+                        current_question["number"] = counter
+                        counter += 1
+                    final_structure.append(["Question", current_question])
+                    current_question = {}
+                else:
                     logger.error(
                         f"Question {log_wrap(current_question)} misses "
                         "some of the required fields "
                         "and will therefore "
                         "be omitted."
                     )
-                    continue
-                if "setcounter" in current_question:
-                    counter = int(current_question["setcounter"])
-                if "number" not in current_question:
-                    current_question["number"] = counter
-                    counter += 1
-                final_structure.append(["Question", current_question])
-
-                current_question = {}
+                    if element[0] == "filebreak":
+                        current_question = {}
+            if element[0] == "filebreak":
+                final_structure.append(element)
 
         else:
             if element[0] == "theme":
@@ -255,7 +260,22 @@ def parse_4s(
             }
 
     if randomize:
-        random.shuffle(final_structure)
+        boundaries = [
+            i for i, element in enumerate(final_structure) if element[0] == "filebreak"
+        ]
+        if boundaries:
+            start = 0
+            for end in (*boundaries, len(final_structure)):
+                positions = [
+                    i for i in range(start, end) if final_structure[i][0] == "Question"
+                ]
+                questions = [final_structure[i] for i in positions]
+                random.shuffle(questions)
+                for i, question in zip(positions, questions):
+                    final_structure[i] = question
+                start = end + 1
+        else:
+            random.shuffle(final_structure)
         i = 1
         for element in final_structure:
             if element[0] == "Question":
@@ -272,6 +292,7 @@ def parse_4s(
             for field in [
                 "handout",
                 "question",
+                "form",
                 "answer",
                 "zachet",
                 "nezachet",

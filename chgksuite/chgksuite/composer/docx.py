@@ -18,6 +18,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Inches, Twips
 from docx.shared import Pt as DocxPt
+from docx.text.paragraph import Paragraph
 from docx.text.run import Run as DocxRun
 from PIL import ImageFont
 
@@ -32,10 +33,12 @@ from chgksuite.common import (
     replace_escaped,
 )
 from chgksuite.composer.composer_common import (
+    HANDOUT_REMINDER,
     BaseExporter,
     _parse_4s_elem,
     answer_fields,
     backtick_replace,
+    handout_reminders,
     parseimg,
     question_pieces,
     remove_accents_standalone,
@@ -442,6 +445,8 @@ def get_label_standalone(
         return question["overrides"][field]
     if field == "source" and isinstance(question.get("source"), list):
         return labels["question_labels"]["sources"]
+    if field == "form":
+        return labels["question_labels"].get(field, "Форма")
     return labels["question_labels"][field]
 
 
@@ -950,6 +955,8 @@ def add_question_to_docx(
     game=None,
     smaller_source_and_author=True,
     comment_first=False,
+    handout_reminder=False,
+    nosources=False,
     **kwargs,
 ):
     """
@@ -972,6 +979,8 @@ def add_question_to_docx(
         game: Game mode ("chgk", "brain", "si") — affects label formatting
         logger: Logger instance
         smaller_source_and_author: Whether to set source/author fields 2pt below body size
+        handout_reminder: Whether the next question needs handout preparation
+        nosources: Whether to omit the question's source field
         **kwargs: Additional arguments passed to format_docx_element
 
     Returns:
@@ -1091,6 +1100,23 @@ def add_question_to_docx(
                 p.paragraph_format.space_before = DocxPt(HANDOUT_GAP_PT)
             add_text(p, piece[1])
 
+    if "form" in q:
+        if external_para is None:
+            p = doc.add_paragraph()
+        else:
+            p.add_run("\n")
+        label = get_label_standalone(q, "form", labels, language)
+        p.add_run(f"{label}: ").bold = True
+        add_text(p, q["form"])
+
+    if handout_reminder and not screen_mode:
+        if external_para is None:
+            p = doc.add_paragraph()
+        else:
+            p.add_run("\n")
+        p.paragraph_format.keep_together = True
+        p.add_run(HANDOUT_REMINDER).italic = True
+
     # Add answers and other fields if not disabled
     if not noanswers:
         if spoilers == "pagebreak":
@@ -1119,7 +1145,11 @@ def add_question_to_docx(
         # it is set 2pt smaller and spaced to start one body line below (an
         # author without a source opens it too).
         source_para = None
-        present = [field for field in answer_fields(comment_first) if field in q]
+        present = [
+            field
+            for field in answer_fields(comment_first)
+            if field in q and not (nosources and field == "source")
+        ]
         for i, field in enumerate(present):
             small = smaller_source_and_author and field in ("source", "author")
             starts_para = field == "source" or (small and source_para is None)
@@ -1211,7 +1241,12 @@ class DocxExporter(BaseExporter):
         return add_hyperlink_to_docx(self.doc, paragraph, text, url)
 
     def add_question(
-        self, element, skip_qcount=False, screen_mode=False, external_para=None
+        self,
+        element,
+        skip_qcount=False,
+        screen_mode=False,
+        external_para=None,
+        handout_reminder=False,
     ):
         extra_kwargs = dict(self.dir_kwargs)
         if getattr(self.args, "ignore_missing_images", False):
@@ -1234,10 +1269,12 @@ class DocxExporter(BaseExporter):
             logger=self.logger,
             smaller_source_and_author=_smaller_source_and_author_enabled(self.args),
             comment_first=getattr(self.args, "comment_first", False),
+            handout_reminder=handout_reminder,
+            nosources=getattr(self.args, "nosources", False),
             **extra_kwargs,
         )
 
-    def _add_question_columns(self, element):
+    def _add_question_columns(self, element, handout_reminder=False):
         table = self.doc.add_table(rows=1, cols=2)
         table.autofit = True
 
@@ -1261,7 +1298,10 @@ class DocxExporter(BaseExporter):
         table.cell(0, 1).paragraphs[0].add_run("Версия для экрана\n").bold = True
 
         self.add_question(
-            element, screen_mode=False, external_para=table.cell(0, 0).paragraphs[0]
+            element,
+            screen_mode=False,
+            external_para=table.cell(0, 0).paragraphs[0],
+            handout_reminder=handout_reminder,
         )
         self.add_question(
             element, screen_mode=True, external_para=table.cell(0, 1).paragraphs[0]
@@ -1274,6 +1314,26 @@ class DocxExporter(BaseExporter):
         for st in self.doc.styles:
             if st.name == style_name:
                 para.style = st
+                if self.game == "si" and getattr(
+                    self.args, "each_theme_on_new_page", False
+                ):
+                    if style_name == "Heading 3":
+                        para.paragraph_format.space_before = DocxPt(0)
+                    no_break_after = {
+                        "Heading 1": (),
+                        "Heading 2": ("Heading 1",),
+                        "Heading 3": ("Heading 1", "Heading 2"),
+                    }
+                    if style_name in no_break_after:
+                        previous = para._p.getprevious()
+                        previous_style = (
+                            Paragraph(previous, para._parent).style.name
+                            if previous is not None and previous.tag == qn("w:p")
+                            else None
+                        )
+                        para.paragraph_format.page_break_before = (
+                            previous_style not in no_break_after[style_name]
+                        )
                 return True
         return False
 
@@ -1286,7 +1346,7 @@ class DocxExporter(BaseExporter):
         self._docx_format(element[1], para, False, replace_no_break_spaces=True)
         return para
 
-    def export(self, outfilename):
+    def export(self, outfilename, *, following_question=None):
         self.logger.debug(self.args.docx_template)
         self.doc = Document(self.args.docx_template)
         self.logger.debug(log_wrap(self.structure))
@@ -1298,11 +1358,30 @@ class DocxExporter(BaseExporter):
         prev_element = None
         para = None
         page_break_before_heading = False
+        reminders = handout_reminders(self.structure, self.regexes, following_question)
 
         for element in self.structure:
             etype = element[0]
 
-            if etype == "meta":
+            if si_mode and etype in ("battle", "round", "theme"):
+                if (
+                    self.game == "si"
+                    and getattr(self.args, "each_theme_on_new_page", False)
+                    and prev_element is None
+                    and len(self.doc.paragraphs) == 1
+                    and len(self.doc.element.body) == 2
+                    and not self.doc.paragraphs[0]._p.xpath(
+                        "./*[not(self::w:pPr)] | ./w:pPr/w:sectPr"
+                    )
+                ):
+                    para = self.doc.paragraphs[0]
+                else:
+                    para = self.doc.add_paragraph()
+
+            if etype == "filebreak":
+                para = self.doc.add_page_break()
+
+            elif etype in ("meta", "preamble"):
                 para = self.doc.add_paragraph()
                 if prev_element and prev_element[0] == "Question":
                     para.paragraph_format.space_before = DocxPt(18)
@@ -1337,7 +1416,6 @@ class DocxExporter(BaseExporter):
                 para.add_run("\n")
 
             elif si_mode and etype == "battle":
-                para = self.doc.add_paragraph()
                 self._docx_format(element[1], para, False, replace_no_break_spaces=True)
                 if not first_battle:
                     para.paragraph_format.page_break_before = True
@@ -1349,13 +1427,11 @@ class DocxExporter(BaseExporter):
                 first_theme = True
 
             elif si_mode and etype == "round":
-                para = self.doc.add_paragraph()
                 self._docx_format(element[1], para, False, replace_no_break_spaces=True)
                 self._style_para(para, "Heading 2")
                 para.paragraph_format.keep_with_next = True
 
             elif si_mode and etype == "theme":
-                para = self.doc.add_paragraph()
                 theme_value = element[1]
                 theme_label = (
                     theme_value["label"]
@@ -1379,14 +1455,21 @@ class DocxExporter(BaseExporter):
                 para = self._standalone_field(element)
 
             elif etype == "Question":
+                handout_reminder = bool(
+                    getattr(self.args, "handout_reminder", False) and next(reminders)
+                )
                 screen_mode_setting = getattr(self.args, "screen_mode", "off") or "off"
                 if screen_mode_setting == "add_versions_columns":
-                    self._add_question_columns(element)
+                    self._add_question_columns(
+                        element, handout_reminder=handout_reminder
+                    )
                 elif screen_mode_setting == "add_versions":
                     para = self.doc.add_paragraph()
                     para = self.doc.add_paragraph()
                     para.add_run("Версия для ведущего:").bold = True
-                    self.add_question(element, screen_mode=False)
+                    self.add_question(
+                        element, screen_mode=False, handout_reminder=handout_reminder
+                    )
                     para = self.doc.add_paragraph()
                     para = self.doc.add_paragraph()
                     para.add_run("Версия для экрана:").bold = True
@@ -1394,7 +1477,7 @@ class DocxExporter(BaseExporter):
                 elif screen_mode_setting == "replace_all":
                     self.add_question(element, screen_mode=True)
                 else:
-                    self.add_question(element)
+                    self.add_question(element, handout_reminder=handout_reminder)
 
             prev_element = element
 

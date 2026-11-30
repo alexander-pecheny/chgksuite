@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 from chgksuite.common import get_source_dirs
 from chgksuite.composer.chgksuite_parser import parse_4s
-from chgksuite.composer.composer_common import _parse_4s_elem, parseimg
+from chgksuite.composer.composer_common import _parse_4s_elem, ext_to_game, parseimg
 from chgksuite.handouter.utils import read_file, write_file
 
 
@@ -77,7 +77,8 @@ def generate_handouts(args):
     )
 
     cnt = read_file(args.filename)
-    parsed = parse_4s(cnt)
+    game = ext_to_game(args.filename)
+    parsed = parse_4s(cnt, game=game if game in ("si", "troika") else None)
     targetdir = os.path.dirname(os.path.abspath(args.filename))
 
     questions = [q[1] for q in parsed if q[0] == "Question"]

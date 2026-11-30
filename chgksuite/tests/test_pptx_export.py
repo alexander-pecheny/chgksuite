@@ -4,10 +4,12 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
+import pytest
 import toml
 from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.enum.text import MSO_AUTO_SIZE, MSO_VERTICAL_ANCHOR, PP_ALIGN
 from pptx.util import Inches as PptxInches
 from pptx.util import Pt as PptxPt
@@ -17,6 +19,7 @@ from chgksuite.common import (
     NO_BREAK_HYPHEN_REPLACEMENT,
     DefaultArgs,
 )
+from chgksuite.composer import parse_filepath
 from chgksuite.composer.pptx import PptxExporter, optimize_pptx_images
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -469,6 +472,51 @@ def test_pptx_export_removes_nested_reader_note_brackets(tmp_path):
     assert "Ведущему" not in text
     assert "кей" not in text
     assert "ЭТОГО" not in text
+
+
+@pytest.mark.parametrize(
+    ("question", "expected", "italic"),
+    [
+        ("Начало _[ремарка [уточнение]]_ дальше.", "Начало дальше.\n1", []),
+        ("Начало\u00a0_[ремарка]_ дальше.", "Начало дальше.\n1", []),
+        ("Начало\u202f_[ремарка]_\u00a0дальше.", "Начало дальше.\n1", []),
+        ("Начало _[ремарка]_ \u00a0дальше.", "Начало дальше.\n1", []),
+        ("_[ремарка]_", "1", []),
+        ("Начало _слово [ремарка]_ дальше.", "Начало слово дальше.\n1", ["слово"]),
+    ],
+)
+def test_pptx_export_removes_style_only_from_reader_notes(
+    tmp_path, question, expected, italic
+):
+    source = tmp_path / "question.4s"
+    source.write_text(f"? {question}\n! Ответ.\n", encoding="utf8")
+
+    slide = _export_pptx(tmp_path, parse_filepath(source)).slides[1]
+
+    assert _slide_text(slide).replace("\xa0", " ") == expected
+    assert [
+        run.text
+        for shape in slide.shapes
+        if shape.has_text_frame
+        for paragraph in shape.text_frame.paragraphs
+        for run in paragraph.runs
+        if run.font.italic and run.text
+    ] == italic
+
+
+def test_pptx_export_with_reader_notes_around_inline_image(tmp_path):
+    img = tmp_path / "image_test.png"
+    Image.new("RGB", (64, 64), "white").save(img)
+    source = tmp_path / "question.4s"
+    source.write_text(
+        f"? Text _[First note]_ (img inline=1 {img.name}) _[Second note]_\n! Answer\n",
+        encoding="utf8",
+    )
+
+    slide = _export_pptx(tmp_path, parse_filepath(source)).slides[1]
+
+    assert _slide_text(slide).strip() == "Text\n1"
+    assert any(shape.shape_type == MSO_SHAPE_TYPE.PICTURE for shape in slide.shapes)
 
 
 def test_title_slide_uses_full_height_centered_textbox(tmp_path):

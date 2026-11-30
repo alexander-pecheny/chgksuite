@@ -1,5 +1,6 @@
 [question_labels]
 question = "Question"
+form = "Form"
 answer = "Answer"
 zachet = "Accept"
 nezachet = "Do not accept"

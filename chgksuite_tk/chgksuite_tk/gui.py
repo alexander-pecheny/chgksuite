@@ -25,7 +25,6 @@ import threading
 from chgksuite.cli import ArgparseBuilder, single_action
 from chgksuite.common import (
     DefaultNamespace,
-    ensure_utf8,
     get_lastdir,
     get_source_dirs,
 )
@@ -230,7 +229,7 @@ class OpenFileDialog:
         if isinstance(output, bytes):
             output = output.decode("utf8")
         self.var.set(output or "")
-        self.label.config(text=(output or "").split(ensure_utf8(os.sep))[-1])
+        self.label.config(text=os.path.basename(output or ""))
 
 
 class ParserWrapper:
@@ -365,7 +364,7 @@ class ParserWrapper:
     def toggle_advanced_frame(self):
         value = self.advanced_checkbox_var.get()
         if value == "true":
-            self.advanced_frame.pack()
+            self.advanced_frame.pack(side="top", before=self.output_frame)
         else:
             self.advanced_frame.pack_forget()
 
@@ -472,10 +471,26 @@ class ParserWrapper:
     def init_tk(self):
         self.tk = tk.Tk()
         self.tk.title(f"chgksuite v{__version__}")
-        self.tk.minsize(600, 400)
+        self.tk.minsize(320, 240)
+        self.tk.geometry("800x600")
         self.tk.eval("tk::PlaceWindow . center")
-        self.mainframe = tk.Frame(self.tk)
-        self.mainframe.pack(side="top", fill="both", expand=True)
+        self.tk.rowconfigure(0, weight=1)
+        self.tk.columnconfigure(0, weight=1)
+        self.canvas = tk.Canvas(self.tk, highlightthickness=0)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.vertical_scrollbar = tk.Scrollbar(self.tk, command=self.canvas.yview)
+        self.vertical_scrollbar.grid(row=0, column=1, sticky="ns")
+        self.canvas.configure(yscrollcommand=self.vertical_scrollbar.set)
+        self.scroll_frame = tk.Frame(self.canvas)
+        self.canvas.create_window(0, 0, window=self.scroll_frame, anchor="nw")
+        self.mainframe = tk.Frame(self.scroll_frame)
+        self.mainframe.grid(row=0, column=0, sticky="nsew")
+        self.canvas.bind("<Configure>", self.resize_content)
+        self.scroll_frame.bind("<Configure>", self.resize_content)
+        self.tk.bind("<FocusIn>", self.reveal_focused_widget)
+        self.tk.bind("<MouseWheel>", self.scroll_content)
+        self.tk.bind("<Button-4>", self.scroll_content)
+        self.tk.bind("<Button-5>", self.scroll_content)
         self.frame = tk.Frame(self.mainframe)
         self.frame.pack(side="top")
         self.button_frame = tk.Frame(self.mainframe)
@@ -561,6 +576,44 @@ class ParserWrapper:
             )
             self.update_button.pack(side="left", padx=(10, 0))
 
+    def resize_content(self, event):
+        self.tk.minsize(
+            self.mainframe.winfo_reqwidth() + self.vertical_scrollbar.winfo_reqwidth(),
+            240,
+        )
+        # Grid minimums fill the viewport without constraining content growth.
+        self.scroll_frame.columnconfigure(0, minsize=self.canvas.winfo_width())
+        self.scroll_frame.rowconfigure(0, minsize=self.canvas.winfo_height())
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def reveal_focused_widget(self, event):
+        widget = event.widget
+        if not str(widget).startswith(f"{self.scroll_frame}."):
+            return
+        top = widget.winfo_rooty() - self.canvas.winfo_rooty()
+        height = self.canvas.winfo_height()
+        widget_height = widget.winfo_height()
+        if top < 0 or widget_height >= height:
+            distance = top
+        else:
+            distance = max(0, top + widget_height - height)
+        if distance:
+            self.canvas.yview_moveto(
+                (self.canvas.canvasy(0) + distance) / self.scroll_frame.winfo_height()
+            )
+
+    def scroll_content(self, event):
+        if isinstance(event.widget, (tk.Text, ttk.Combobox)):
+            return
+        if event.num in (4, 5):
+            units = -1 if event.num == 4 else 1
+        elif sys.platform == "darwin":
+            units = -event.delta
+        else:
+            units = -int(event.delta / 120)
+        self.canvas.yview_scroll(units, "units")
+        return "break"
+
     def add_argument(self, *args, **kwargs):
         if kwargs.pop("advanced", False):
             frame = self.advanced_frame
@@ -615,7 +668,7 @@ class ParserWrapper:
             innerframe.pack(side="top")
             label = tk.Label(innerframe, text=caption)
             label.pack(side="left")
-            label = tk.Label(innerframe, text=text)
+            label = tk.Label(innerframe, text=text, wraplength="180p")
             ofd_kwargs = {"folder": argtype == "folder", "lastdir": self.lastdir}
             if filetypes:
                 ofd_kwargs["filetypes"] = filetypes
