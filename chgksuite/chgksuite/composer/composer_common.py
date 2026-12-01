@@ -192,6 +192,10 @@ HANDOUT_REMINDER = (
 )
 
 
+def handout_reminder_text(labels):
+    return labels.get("general", {}).get("handout_reminder", HANDOUT_REMINDER)
+
+
 def handout_reminders(structure, regexes, following_question):
     questions = (value for kind, value in structure if kind == "Question")
     next(questions, None)

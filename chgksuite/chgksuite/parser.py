@@ -1276,6 +1276,7 @@ _SI_REGEX_KEYS = (
     "si_battle_numbered",
     "si_your_themes",
     "si_round_name",
+    "si_form",
 )
 
 _TROIKA_RE_REDUNDANT_THEME_PREFIX = re.compile(r"(?i)^ТЕМА[\.:]\s*")
@@ -1346,7 +1347,7 @@ class SiParser:
         self.regexes = load_regexes(self.args.regexes)
         # Field labels shared with ChGK; we only accept them at line-start.
         r = self.regexes
-        self.re_form = r.get("form") or re.compile(r"(?i)^Форма\s*:")
+        self.re_form = r.get("si_form") or re.compile(r"(?i)^Форма\s*:")
         self.re_answer = r["answer"]
         self.re_zachet = r["zachet"]
         self.re_nezachet = r["nezachet"]

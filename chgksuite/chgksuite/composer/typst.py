@@ -9,10 +9,10 @@ import toml
 
 from chgksuite.common import ChgksuiteError, get_source_dirs, replace_escaped
 from chgksuite.composer.composer_common import (
-    HANDOUT_REMINDER,
     BaseExporter,
     answer_fields,
     backtick_replace,
+    handout_reminder_text,
     handout_reminders,
     parseimg,
     question_pieces,
@@ -480,7 +480,7 @@ class TypstExporter(BaseExporter):
 
         if handout_reminder:
             reminder = Para(keep_lines=True)
-            reminder.add_styled(HANDOUT_REMINDER, "italic")
+            reminder.add_styled(handout_reminder_text(self.labels), "italic")
             out.append(reminder.typ())
 
         p2 = Para(above=self.answer_above, keep_lines=True)

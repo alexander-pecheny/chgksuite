@@ -33,11 +33,11 @@ from chgksuite.common import (
     replace_escaped,
 )
 from chgksuite.composer.composer_common import (
-    HANDOUT_REMINDER,
     BaseExporter,
     _parse_4s_elem,
     answer_fields,
     backtick_replace,
+    handout_reminder_text,
     handout_reminders,
     parseimg,
     question_pieces,
@@ -1115,7 +1115,7 @@ def add_question_to_docx(
         else:
             p.add_run("\n")
         p.paragraph_format.keep_together = True
-        p.add_run(HANDOUT_REMINDER).italic = True
+        p.add_run(handout_reminder_text(labels)).italic = True
 
     # Add answers and other fields if not disabled
     if not noanswers:

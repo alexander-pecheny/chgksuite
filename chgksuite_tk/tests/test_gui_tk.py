@@ -1,4 +1,11 @@
+import importlib.util
+
+import pytest
 from chgksuite_tk.gui import get_radiobutton_default
+
+needs_tk = pytest.mark.skipif(
+    importlib.util.find_spec("tkinter") is None, reason="tkinter is not installed"
+)
 
 
 def test_radiobutton_default_uses_explicit_default():
@@ -19,6 +26,7 @@ def test_radiobutton_default_falls_back_when_none():
     assert get_radiobutton_default(kwargs) == "a"
 
 
+@needs_tk
 def test_small_window_keeps_form_accessible(monkeypatch):
     import argparse
 
@@ -107,6 +115,7 @@ def test_small_window_keeps_form_accessible(monkeypatch):
         wrapper.tk.destroy()
 
 
+@needs_tk
 def test_long_filename_keeps_window_wide_enough(tmp_path, monkeypatch):
     import argparse
 
@@ -134,6 +143,7 @@ def test_long_filename_keeps_window_wide_enough(tmp_path, monkeypatch):
         wrapper.tk.destroy()
 
 
+@needs_tk
 def test_focus_scrolls_to_hidden_option(monkeypatch):
     import argparse
 
