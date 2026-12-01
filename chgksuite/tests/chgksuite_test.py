@@ -186,6 +186,16 @@ SQUARE_BRACKET_TEST_CASES = [
     ("black [блэк]", "black"),
     ("black [блэк] смотрит [looks]", "black смотрит"),
     ("black [блэк [black]] смотрит", "black смотрит"),
+    ("до\u00a0_[ремарка]_ после", "до после"),
+    ("до\u00a0_[ремарка]_после", "до\u00a0после"),
+    ("до\n_[ремарка]_ после", "до\n после"),
+    (
+        "https://example.org/a_b ____[ремарка]____ дальше",
+        "https://example.org/a_b дальше",
+    ),
+    ("_до_[ремарка]_после_", "_до__после_"),
+    (r"до \_[ремарка]\_ после", r"до \_\_ после"),
+    (r"до _\[текст\]_ после", "до _[текст]_ после"),
     (
         "[Ведущему: слово «kei» читать как букву K [кей]. Паузы нет.]\nKei — вопрос.",
         "Kei — вопрос.",
@@ -198,6 +208,10 @@ SQUARE_BRACKET_TEST_CASES = [
         "text with [Раздаточный материал: handout [nested]] here",
         "text with [Раздаточный материал: handout [nested]] here",
     ),  # nested brackets in handouts preserved
+    (
+        "text with _[Раздаточный материал: handout]_ here",
+        "text with _[Раздаточный материал: handout]_ here",
+    ),
     ("text \\[escaped\\]", "text [escaped]"),  # escaped brackets restored
     ("simple text", "simple text"),  # no brackets
 ]

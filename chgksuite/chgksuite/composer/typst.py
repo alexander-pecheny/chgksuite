@@ -12,6 +12,8 @@ from chgksuite.composer.composer_common import (
     BaseExporter,
     answer_fields,
     backtick_replace,
+    handout_reminder_text,
+    handout_reminders,
     parseimg,
     question_pieces,
 )
@@ -407,16 +409,20 @@ class TypstExporter(BaseExporter):
             leading=pt(self.leading_pt),
         )
 
-    def generate(self):
+    def generate(self, *, following_question=None):
         out = [self.preamble()]
         first_section = True  # only sections after the first get a page break
         heading_pb = False  # sticky page_break_before_heading
         first = True  # nothing emitted yet
         prev_type = None
 
+        reminders = handout_reminders(self.structure, self.regexes, following_question)
         for element in self.structure:
             etype = element[0]
-            if etype == "meta":
+            if etype == "filebreak":
+                out.append("#pagebreak(weak: true)\n")
+                continue
+            if etype in ("meta", "preamble"):
                 p = Para(above=self.question_above if prev_type == "Question" else 0.0)
                 self.add_value(p, element[1], True)
                 out.append(p.typ())
@@ -438,14 +444,17 @@ class TypstExporter(BaseExporter):
                 p.add_break()
                 out.append(p.typ())
             elif etype == "Question":
-                out.append(self.render_question(element[1]))
+                reminder = bool(
+                    getattr(self.args, "handout_reminder", False) and next(reminders)
+                )
+                out.append(self.render_question(element[1], handout_reminder=reminder))
             else:
                 continue
             first = False
             prev_type = etype
         return "".join(out)
 
-    def render_question(self, q):
+    def render_question(self, q, handout_reminder=False):
         if "number" not in q:
             self.qcount += 1
         if "setcounter" in q:
@@ -463,11 +472,24 @@ class TypstExporter(BaseExporter):
         else:
             out.extend(self.render_pieces(p1, pieces))
 
+        if "form" in q:
+            form = Para(keep_lines=True)
+            form.add_styled(self.get_label(q, "form") + ": ", "bold")
+            self.add_value(form, q["form"], True)
+            out.append(form.typ())
+
+        if handout_reminder:
+            reminder = Para(keep_lines=True)
+            reminder.add_styled(handout_reminder_text(self.labels), "italic")
+            out.append(reminder.typ())
+
         p2 = Para(above=self.answer_above, keep_lines=True)
         p2_empty = True
         src = None
         for field in answer_fields(getattr(self.args, "comment_first", False)):
-            if field not in q:
+            if field not in q or (
+                field == "source" and getattr(self.args, "nosources", False)
+            ):
                 continue
             nbsp = field != "source"
             if field in ("source", "author"):
@@ -587,12 +609,12 @@ class TypstExporter(BaseExporter):
         p.add(expr)
         p.add_break()
 
-    def export(self, outfilename):
+    def export(self, outfilename, *, following_question=None):
         from chgksuite.handouter.installer import get_bundled_fonts_dir
         from chgksuite.handouter.runner import ensure_typst_path
 
         self.qcount = 0
-        typ = self.generate()
+        typ = self.generate(following_question=following_question)
         with open(outfilename, "w", encoding="utf-8") as f:
             f.write(typ)
 

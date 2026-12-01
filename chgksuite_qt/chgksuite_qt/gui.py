@@ -14,7 +14,7 @@ import urllib.request
 
 try:
     from PyQt6 import QtGui, QtWidgets
-    from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+    from PyQt6.QtCore import QEvent, QObject, Qt, QThread, QTimer, pyqtSignal
 
     PYQT = True
 except ImportError:
@@ -276,7 +276,72 @@ class OpenFileDialog:
                 ),
             )
         self.var.set(output or "")
-        self.label.setText(os.path.basename(output or ""))
+        name = os.path.basename(output or "")
+        metrics = self.label.fontMetrics()
+        self.label.setText(
+            metrics.elidedText(
+                name, Qt.TextElideMode.ElideMiddle, metrics.horizontalAdvance("M" * 24)
+            )
+        )
+        self.label.setToolTip(name)
+
+
+class VerticalScrollArea(QtWidgets.QScrollArea):
+    def fit_width(self):
+        window = self.window()
+        form = self.widget()
+        available = window.screen().availableGeometry().width()
+        available -= window.frameGeometry().width() - window.width()
+        padding = self.verticalScrollBar().sizeHint().width() + 2 * self.frameWidth()
+        margins = form.layout().contentsMargins()
+        row_width = available - padding - margins.left() - margins.right()
+
+        for label in form.findChildren(QtWidgets.QLabel):
+            if label.isVisibleTo(form):
+                label.setWordWrap(
+                    label.fontMetrics().horizontalAdvance(label.text()) > row_width
+                )
+        for checkbox in form.findChildren(QtWidgets.QCheckBox):
+            if checkbox.isVisibleTo(form):
+                self.wrap_checkbox(checkbox, row_width)
+        for row in form.findChildren(QtWidgets.QHBoxLayout):
+            if row.count() < 2 or not row.parentWidget().isVisibleTo(form):
+                continue
+            width = sum(row.itemAt(i).minimumSize().width() for i in range(row.count()))
+            direction = QtWidgets.QBoxLayout.Direction
+            row.setDirection(
+                direction.TopToBottom if width > row_width else direction.LeftToRight
+            )
+
+        form.layout().activate()
+        width = min(available, form.minimumSizeHint().width() + padding)
+        self.setMinimumWidth(width)
+        window.setMinimumWidth(min(available, max(320, width)))
+        return width
+
+    @staticmethod
+    def wrap_checkbox(checkbox, width):
+        current = checkbox.text()
+        caption = current.replace("\n", " ")
+        measure = checkbox.fontMetrics().horizontalAdvance
+        padding = checkbox.sizeHint().width() - max(map(measure, current.split("\n")))
+        if measure(caption) + padding > width:
+            first, *words = caption.split(" ")
+            lines = [first]
+            for word in words:
+                candidate = f"{lines[-1]} {word}"
+                if measure(candidate) + padding <= width:
+                    lines[-1] = candidate
+                else:
+                    lines.append(word)
+            caption = "\n".join(lines)
+        if caption != current:
+            checkbox.setText(caption)
+
+    def eventFilter(self, obj, event):
+        if obj is self.widget() and event.type() == QEvent.Type.LayoutRequest:
+            self.fit_width()
+        return super().eventFilter(obj, event)
 
 
 class ParserWrapper:
@@ -410,7 +475,21 @@ class ParserWrapper:
             self.advanced_frame.show()
         else:
             self.advanced_frame.hide()
-        self.window.resize(self.window.minimumSizeHint())
+        QTimer.singleShot(0, self.resize_to_contents)
+
+    def resize_to_contents(self):
+        width = self.scroll_area.fit_width()
+        size = self.mainframe.minimumSizeHint()
+        size.setWidth(width)
+        size.setHeight(size.height() + 2 * self.scroll_area.frameWidth())
+        screen = self.window.screen().availableGeometry()
+        decoration = self.window.frameGeometry().size() - self.window.size()
+        self.window.resize(size.boundedTo(screen.size() - decoration))
+        frame = self.window.frameGeometry()
+        self.window.move(
+            max(screen.left(), min(frame.left(), screen.right() - frame.width() + 1)),
+            max(screen.top(), min(frame.top(), screen.bottom() - frame.height() + 1)),
+        )
 
     def check_and_update(self):
         """Check for updates and run self-update if available."""
@@ -521,11 +600,25 @@ class ParserWrapper:
             )
 
     def init_qt(self):
-        self.app = QtWidgets.QApplication(sys.argv)
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
         self.window = QtWidgets.QWidget()
         self.window.setWindowTitle(f"chgksuite v{__version__}")
-        self.window_layout = QtWidgets.QVBoxLayout(self.window)
-        init_layout(self.window, self.window_layout, spacing=10)
+        self.window.setMinimumSize(320, 240)
+        viewport_layout = QtWidgets.QVBoxLayout(self.window)
+        init_layout(self.window, viewport_layout)
+        self.scroll_area = VerticalScrollArea()
+        self.scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.scroll_area.setWidgetResizable(True)
+        self.mainframe = QtWidgets.QWidget()
+        self.window_layout = QtWidgets.QVBoxLayout(self.mainframe)
+        self.window_layout.setSizeConstraint(
+            QtWidgets.QLayout.SizeConstraint.SetMinimumSize
+        )
+        init_layout(self.mainframe, self.window_layout, spacing=10)
+        self.scroll_area.setWidget(self.mainframe)
+        viewport_layout.addWidget(self.scroll_area)
         self.frame = QtWidgets.QWidget()
         self.layout = QtWidgets.QVBoxLayout(self.frame)
         init_layout(self.frame, self.layout)
@@ -670,6 +763,7 @@ class ParserWrapper:
             label = QtWidgets.QLabel(caption, innerframe)
             innerlayout.addWidget(label)
             label = QtWidgets.QLabel(text, innerframe)
+            label.setTextFormat(Qt.TextFormat.PlainText)
             innerlayout.addWidget(label)
             button = QtWidgets.QPushButton(button_text, innerframe)
             button.clicked.connect(
@@ -741,12 +835,13 @@ class ParserWrapper:
         parent = self.parent
         while parent.parent:
             parent = parent.parent
-        parent.window.resize(parent.window.minimumSizeHint())
+        QTimer.singleShot(0, parent.resize_to_contents)
 
     def parse_args(self, *args, **kwargs):
         argv = sys.argv[1:]
         if not argv:
             self.window.show()
+            QTimer.singleShot(0, self.resize_to_contents)
             self.app.exec()
             # Window closed by user, exit cleanly
             sys.exit(0)

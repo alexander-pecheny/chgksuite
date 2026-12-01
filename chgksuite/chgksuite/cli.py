@@ -498,6 +498,21 @@ class ArgparseBuilder:
         )
         self.add_argument(
             cmdcompose_docx,
+            "--each_theme_on_new_page",
+            action="store_true",
+            help="start each SI theme on a new page, keeping adjacent battle and round headings together.",
+            advanced=True,
+            caption="Каждая тема с новой страницы",
+        )
+        self.add_argument(
+            cmdcompose_docx,
+            "--handout_reminder",
+            action="store_true",
+            help="remind the host to prepare handouts for the next question.",
+            caption="Напоминать о раздатке к следующему вопросу",
+        )
+        self.add_argument(
+            cmdcompose_docx,
             "--noparagraph",
             action="store_true",
             help="disable paragraph break after 'Question N.'",
@@ -545,6 +560,31 @@ class ArgparseBuilder:
         )
 
         cmdcompose_pdf = cmdcompose_filetype.add_parser("pdf")
+        for output_parser in (cmdcompose_docx, cmdcompose_pdf):
+            self.add_argument(
+                output_parser,
+                "--split_files",
+                action="store_true",
+                default=False,
+                advanced=True,
+                help="split output files at FILEBREAK boundaries.",
+                caption="Разделять на файлы по FILEBREAK",
+            )
+            self.add_argument(
+                output_parser,
+                "--nosources",
+                action="store_true",
+                help="do not print question sources.",
+                advanced=True,
+                caption="Без источников",
+            )
+        self.add_argument(
+            cmdcompose_pdf,
+            "--handout_reminder",
+            action="store_true",
+            help="remind the host to prepare handouts for the next question.",
+            caption="Напоминать о раздатке к следующему вопросу",
+        )
         self.add_argument(
             cmdcompose_pdf,
             "filename",
@@ -893,6 +933,12 @@ class ArgparseBuilder:
             "-r",
             help="tournament id (comma-separated in case of sync+async parts).",
             caption="id турнира (через запятую для синхрона+асинхрона)",
+        )
+        self.add_argument(
+            cmdcompose_add_stats,
+            "--rating_flags",
+            help="comma-separated short names of tournament flags for separate stats.",
+            caption="Флаги турнира (через запятую)",
         )
         self.add_argument(
             cmdcompose_add_stats,

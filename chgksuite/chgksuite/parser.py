@@ -46,7 +46,7 @@ from chgksuite.parsing_engine import (
     handout_caption_regex,
     python_docx_to_text,
 )
-from chgksuite.typotools import escape_underscores_except_urls, re_url
+from chgksuite.typotools import escape_underscores_except_urls, iter_url_spans, re_url
 from chgksuite.typotools import remove_excessive_whitespace as rew
 
 SEP = "\n"
@@ -990,7 +990,7 @@ class ChgkParser:
         for element in self.structure:
             if (
                 element[0]
-                in {"number", "tour", "tourrev", "question", "meta", "editor"}
+                in {"number", "tour", "tourrev", "battle", "question", "meta", "editor"}
                 and "question" in current_question
             ):
                 if self.defaultauthor and "author" not in current_question:
@@ -1205,6 +1205,68 @@ _SI_QUESTION_NUMBERS = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100}
 # "(...)" holding the author. Used when DOCX styling did not mark the header
 # as a real heading.
 _SI_RE_THEME_NUMBERED_AUTHORED = re.compile(r"^(\d+)\.\s+(.+\([^)]+\))\s*$")
+_SI_LINK_DELIMITERS = {
+    "«": "»",
+    "“": "”",
+    "‘": "’",
+    '"': '"',
+    "[": "]",
+    "{": "}",
+    "<": ">",
+}
+_SI_LINK_PUNCTUATION = ".,;:!?…"
+
+
+def _si_extract_field_sources(text, preserve_answer):
+    media = [match.span() for match in typotools.re_media.finditer(text)]
+    urls = []
+    removals = []
+    answer_url_end = 0
+    for start, end in iter_url_spans(text):
+        if any(left <= start < right for left, right in media):
+            continue
+        before = text[start - 1 : start] if start else ""
+        reference = before == "(" and text[end : end + 1] == ")"
+        closing = _SI_LINK_DELIMITERS.get(before)
+        boundary = text.rfind(closing, start, end + 1) if closing else -1
+        if boundary >= start:
+            end = boundary
+        url = text[start:end]
+        if not reference and boundary == -1:
+            url = url.rstrip(_SI_LINK_PUNCTUATION + "»”’\"'")
+            for opening, closing in (("[", "]"), ("{", "}")):
+                if url.endswith(closing) and url.count(closing) > url.count(opening):
+                    url = url[:-1]
+            end = start + len(url)
+        urls.append(url)
+        if boundary >= start:
+            continue
+        if preserve_answer and re.fullmatch(r"[\s,;]*", text[answer_url_end:start]):
+            answer_url_end = end
+            continue
+        if reference:
+            start -= 1
+            end += 1
+        if (
+            start
+            and text[start - 1].isspace()
+            and (
+                end == len(text)
+                or text[end].isspace()
+                or text[end] in _SI_LINK_PUNCTUATION
+            )
+        ):
+            start -= 1
+        removals.append((start, end))
+
+    original = text
+    for start, end in reversed(removals):
+        text = text[:start] + text[end:]
+    text = rew(text)
+    if preserve_answer and not text.strip(_SI_LINK_PUNCTUATION):
+        text = original
+    return text, urls
+
 
 # Languages whose SI-specific regex keys are localized in regexes_{lang}.json.
 _SI_REGEX_KEYS = (
@@ -1214,6 +1276,7 @@ _SI_REGEX_KEYS = (
     "si_battle_numbered",
     "si_your_themes",
     "si_round_name",
+    "si_form",
 )
 
 _TROIKA_RE_REDUNDANT_THEME_PREFIX = re.compile(r"(?i)^ТЕМА[\.:]\s*")
@@ -1284,6 +1347,7 @@ class SiParser:
         self.regexes = load_regexes(self.args.regexes)
         # Field labels shared with ChGK; we only accept them at line-start.
         r = self.regexes
+        self.re_form = r.get("si_form") or re.compile(r"(?i)^Форма\s*:")
         self.re_answer = r["answer"]
         self.re_zachet = r["zachet"]
         self.re_nezachet = r["nezachet"]
@@ -1300,6 +1364,7 @@ class SiParser:
         # Field labels that, when encountered as H3-styled headings, indicate
         # the preceding theme was actually a question (authored with wrong style).
         self._field_promote_regexes = (
+            self.re_form,
             self.re_answer,
             self.re_zachet,
             self.re_nezachet,
@@ -1387,6 +1452,24 @@ class SiParser:
             self.after_theme = False
             return
 
+        # DOCX links on labels expand to "Ответ (URL):", hiding the label.
+        for start, end in iter_url_spans(stripped):
+            suffix = re.match(r"\)\s*([:.])", stripped[end:])
+            if start == 0 or stripped[start - 1] != "(" or not suffix:
+                continue
+            prefix = stripped[: start - 1].rstrip()
+            separator = suffix[1]
+            label = _SI_RE_STYLE_HEADING.sub(r"\2", prefix) + separator
+            if any(
+                r.match(label)
+                for r in (self.re_answer, self.re_zachet, self.re_comment)
+            ):
+                stripped = (
+                    f"{prefix}{separator} ({stripped[start:end]})"
+                    + stripped[end + suffix.end() :]
+                )
+                break
+
         m_style = _SI_RE_STYLE_HEADING.search(stripped)
         if m_style:
             heading_text = rew(m_style.group(2))
@@ -1451,6 +1534,7 @@ class SiParser:
         if self._dispatch_author(stripped):
             return
         for regex, field in (
+            (self.re_form, "form"),
             (self.re_answer, "answer"),
             (self.re_zachet, "zachet"),
             (self.re_nezachet, "nezachet"),
@@ -1636,6 +1720,20 @@ class SiParser:
                     q["source"] = [
                         self._RE_LEADING_NUM.sub("", s) for s in source_lines
                     ]
+            sources = q.get("source", [])
+            if isinstance(sources, str):
+                sources = [sources]
+            for field in ("answer", "zachet", "comment"):
+                text, urls = _si_extract_field_sources(
+                    q.get(field, ""), field != "comment"
+                )
+                if urls:
+                    q[field] = text
+                    for url in urls:
+                        if url not in sources:
+                            sources.append(url)
+            if sources:
+                q["source"] = sources[0] if len(sources) == 1 else sources
         return final_structure
 
 

@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 import requests
 
 from chgksuite.common import (
+    ChgksuiteError,
     compose_4s,
     custom_csv_to_results,
     load_settings,
@@ -30,20 +31,29 @@ class StatsAdder(BaseExporter):
                 question["comment"].append(message)
 
     @staticmethod
-    def get_tournament_results(id_):
+    def get_tournament_results(id_, include_flags=False):
         api_url = load_settings().get("rating_api_url", "https://api.rating.chgk.info")
-        req = requests.get(
-            api_url.rstrip("/")
-            + f"/tournaments/{id_}/results.json"
-            + "?includeMasksAndControversials=1"
+        params = {"includeMasksAndControversials": 1}
+        if include_flags:
+            params["includeTeamFlags"] = 1
+        response = requests.get(
+            f"{api_url.rstrip('/')}/tournaments/{id_}/results.json", params=params
         )
-        return req.json()
+        return response.json()
 
-    def process_tournament(self, results):
+    def process_tournament(self, results, flags=()):
         for res in results:
             if not res.get("mask"):
                 continue
-            self.total_teams += 1
+            groups = {None}
+            if flags:
+                groups.update(
+                    flag["shortName"]
+                    for flag in res.get("flags") or ()
+                    if flag["shortName"] in flags
+                )
+            for group in groups:
+                self.total_teams[group] += 1
             name = res["current"]["name"]
             mask = list(res["mask"])
             if self.args.question_range:
@@ -58,19 +68,24 @@ class StatsAdder(BaseExporter):
                 if not start <= (i + 1) <= end:
                     continue
                 if q == "1":
-                    self.q_counter[qnum] += 1
-                    self.q_to_teams[qnum].add(name)
+                    for group in groups:
+                        self.q_counter[group, qnum] += 1
+                        if group is not None or not flags:
+                            self.q_to_teams[group, qnum].add(name)
                 qnum += 1
 
     def export(self, outfilename):
         self.q_to_teams = defaultdict(set)
-        self.total_teams = 0
+        self.total_teams = Counter()
         self.q_counter = Counter()
+        flags = {}
         if self.args.rating_ids:
+            flag_arg = getattr(self.args, "rating_flags", None) or ""
+            flags = dict.fromkeys(x.strip() for x in flag_arg.split(",") if x.strip())
             ids = [x.strip() for x in self.args.rating_ids.split(",") if x.strip()]
             for id_ in ids:
-                results = self.get_tournament_results(id_)
-                self.process_tournament(results)
+                results = self.get_tournament_results(id_, include_flags=bool(flags))
+                self.process_tournament(results, flags)
         elif self.args.custom_csv:
             filenames = self.args.custom_csv
             if "," not in filenames:
@@ -89,22 +104,33 @@ class StatsAdder(BaseExporter):
                 elif filename.lower().endswith(".xlsx"):
                     results = xlsx_to_results(filename, logger=self.logger)
                 self.process_tournament(results)
+        active_flags = []
+        for flag in flags:
+            if self.total_teams[flag]:
+                active_flags.append(flag)
+            else:
+                self.logger.warning("No team results for tournament flag %r.", flag)
+        if not self.total_teams[None]:
+            raise ChgksuiteError("No team results available to add statistics.")
         qnumber = 1
+        label = self.labels["general"]["right_answers_for_stats"]
         for element in self.structure:
             if element[0] != "Question" or str(element[1].get("number")).startswith(
                 "0"
             ):
                 continue
-            scored_teams = self.q_counter[qnumber]
-            label = self.labels["general"]["right_answers_for_stats"]
-            share = scored_teams / self.total_teams
-            message = (
-                f"{label}: {scored_teams}/{self.total_teams} ({round(share * 100)}%)"
-            )
-            if scored_teams > 0 and scored_teams <= self.args.team_naming_threshold:
-                teams = ", ".join(sorted(self.q_to_teams[qnumber]))
-                message += f" ({teams})"
-            self.patch_question(element[1], message)
+            for flag in (*active_flags, None):
+                scored_teams = self.q_counter[flag, qnumber]
+                total_teams = self.total_teams[flag]
+                share = scored_teams / total_teams
+                line_label = f"{label} {flag}" if flag is not None else label
+                message = f"{line_label}: {scored_teams}/{total_teams} ({round(share * 100)}%)"
+                if (flag is not None or not flags) and (
+                    0 < scored_teams <= self.args.team_naming_threshold
+                ):
+                    teams = ", ".join(sorted(self.q_to_teams[flag, qnumber]))
+                    message += f" ({teams})"
+                self.patch_question(element[1], message)
             qnumber += 1
         with open(outfilename, "w", encoding="utf8") as f:
             f.write(compose_4s(self.structure, args=self.args))

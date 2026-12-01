@@ -29,6 +29,7 @@ URL_BREAK_AFTER_CHARS = "/.-_\u2011?&=%#:"
 QUESTION_LABELS = [
     "handout",
     "question",
+    "form",
     "answer",
     "zachet",
     "nezachet",
@@ -48,6 +49,8 @@ FOURS_MARKERS = {
     "#R": "round",
     "#T": "theme",
     "#EDITOR": "editor",
+    "#PREAMBLE": "preamble",
+    "(FILEBREAK)": "filebreak",
     "#DATE": "date",
     "?": "question",
     "№": "number",
@@ -719,24 +722,30 @@ def replace_escaped(s):
     return s.replace("\\[", "[").replace("\\]", "]")
 
 
-def unescape_marker_line(line):
+def get_4s_markers(game):
+    if game in ("si", "troika"):
+        return {**FOURS_MARKERS, "&": "form"}
+    return FOURS_MARKERS
+
+
+def unescape_marker_line(line, markers=FOURS_MARKERS):
     """Return the line without its escape if it starts with an escaped marker
     such as ``\\>``, otherwise None."""
     parts = line.split()
     if not parts:
         return None
     token = parts[0]
-    if token.startswith(MARKER_ESCAPE) and token.lstrip(MARKER_ESCAPE) in FOURS_MARKERS:
+    if token.startswith(MARKER_ESCAPE) and token.lstrip(MARKER_ESCAPE) in markers:
         return line.replace(MARKER_ESCAPE, "", 1)
     return None
 
 
-def escape_markers(value):
+def escape_markers(value, markers=FOURS_MARKERS):
     """Escape every line after the first that would otherwise parse as a marker."""
     lines = value.split(SEP)
     for i, line in enumerate(lines[1:], start=1):
         parts = line.split()
-        if parts and parts[0].lstrip(MARKER_ESCAPE) in FOURS_MARKERS:
+        if parts and parts[0].lstrip(MARKER_ESCAPE) in markers:
             indent = len(line) - len(line.lstrip())
             lines[i] = line[:indent] + MARKER_ESCAPE + line[indent:]
     return SEP.join(lines)
@@ -752,10 +761,13 @@ def compose_4s(structure, args=None):
         "round": "#R ",
         "theme": "#T ",
         "editor": "#EDITOR ",
+        "preamble": "#PREAMBLE ",
+        "filebreak": "(FILEBREAK)",
         "heading": "### ",
         "ljheading": "###LJ ",
         "date": "#DATE ",
         "question": "? ",
+        "form": "& ",
         "answer": "! ",
         "zachet": "= ",
         "nezachet": "!= ",
@@ -766,8 +778,10 @@ def compose_4s(structure, args=None):
         "Question": None,
     }
 
+    markers = get_4s_markers(getattr(args, "game", None))
+
     def clean(z):
-        return escape_markers(remove_double_separators(z))
+        return escape_markers(remove_double_separators(z), markers)
 
     def format_element(z):
         if isinstance(z, str):
@@ -809,7 +823,9 @@ def compose_4s(structure, args=None):
                     first_number = False
             for label in QUESTION_LABELS:
                 override_label = (
-                    "" if label not in overrides else (f"!!{overrides[label]} ")
+                    f"!!{overrides[label].replace(' ', '~')} "
+                    if label in overrides
+                    else ""
                 )
                 if label in element[1] and label in types_mapping:
                     tmp += (
